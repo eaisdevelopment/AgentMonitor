@@ -1,3 +1,15 @@
+# Overview quota freshness correction
+
+Outdated subscription readings now show “Current quota unavailable”. Their
+percentages appear only as “Last known”, with the full observation date, and
+are excluded from current-capacity bars and quota ranking. Unknown freshness,
+conflicting observations and failed refreshes also cannot supply a current bar.
+A fresh 0% remaining reading still displays as exhausted.
+
+This presentation fix does not manufacture fresh provider readings or renew
+provider authentication. Existing account data, API contracts and database schema
+are unchanged.
+
 # API usage and spend monitoring
 
 AgentMonitor adds API usage and reported spend alongside existing Claude and Codex subscription quotas and Ollama cloud balances.

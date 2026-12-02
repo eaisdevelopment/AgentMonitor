@@ -24,6 +24,11 @@ export function remainingPercentage(field: ExactMetricFieldWireV1): Readonly<{ l
   return { label: `${Number(value.toFixed(2))}%`, value };
 }
 
+/** Historical values remain readable in history, but cannot represent current capacity. */
+export function currentRemainingPercentage(field: ExactMetricFieldWireV1, freshness: string, refreshFailed: boolean): Readonly<{ label: string; value: number }> | null {
+  return freshness === "fresh" && !refreshFailed && field.availability === "available" ? remainingPercentage(field) : null;
+}
+
 export function metricAvailability(field: ExactMetricFieldWireV1): string {
   if (field.availability === "available") return "Unavailable";
   return field.availability.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());

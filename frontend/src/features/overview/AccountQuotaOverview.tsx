@@ -8,7 +8,7 @@ import {
 } from "../../shared/api/client";
 import { providerDisplayName } from "../accounts/providerPresentation";
 import { ollamaMonitoringCopy } from "../accounts/ollamaCloudConnection";
-import { exactUsd, isLowQuota, metricAvailability, quotaResetPresentation, remainingPercentage } from "../command/quotaPresentation";
+import { currentRemainingPercentage, exactUsd, isLowQuota, metricAvailability, quotaResetPresentation, remainingPercentage } from "../command/quotaPresentation";
 
 import { allOverviewAccounts, allOverviewOrganizations } from "./registryPages";
 import type { OverviewSelection } from "./overviewSelection";
@@ -42,7 +42,7 @@ const sortOptions: readonly Readonly<{ value: string; label: string; sort: Overv
 
 function lowestRemainingPercentage(reading: AccountReading): number {
   return Math.min(Infinity, ...(reading.quota?.items.flatMap(item => item.windows) ?? [])
-    .map(window => window.is_constraining === false ? Infinity : remainingPercentage(window.allowance?.remaining_percentage ?? window.remaining_ratio)?.value ?? Infinity));
+    .map(window => window.is_constraining === false ? Infinity : currentRemainingPercentage(window.allowance?.remaining_percentage ?? window.remaining_ratio, window.freshness, reading.refreshFailed)?.value ?? Infinity));
 }
 
 function verifiedIdentity(reading: AccountReading): ProviderAccountIdentityViewV1 | null {
@@ -83,7 +83,7 @@ function readingState(reading: AccountReading): Readonly<{ label: string; icon: 
   if (quota.availability.state === "unknown") return { label: "Unknown", icon: "?", tone: "unavailable" };
   if (windows.length === 0) return { label: "No quota yet", icon: "○", tone: "unavailable" };
   if (windows.some(window => window.freshness === "conflicted")) return { label: "Conflicting readings", icon: "!", tone: "warning" };
-  if (windows.some(window => window.freshness === "stale")) return { label: "Stale", icon: "!", tone: "warning" };
+  if (windows.some(window => window.freshness === "stale")) return { label: "Current quota unavailable", icon: "!", tone: "warning" };
   if (windows.some(window => window.freshness !== "fresh")) return { label: "Unknown freshness", icon: "?", tone: "unavailable" };
   if (quota.availability.state === "partial") return { label: "Partial readings", icon: "!", tone: "warning" };
   return { label: "Current", icon: "✓", tone: "live" };
@@ -275,22 +275,25 @@ export function AccountQuotaOverview({ onExpired, onOpenAccount, selection, onSo
                 <td data-label="State"><span className={`overview-reading-state overview-state-${status.tone}`}><span aria-hidden="true">{status.icon}</span><span>{status.label}</span></span><small>{account.provider_key === "ollama" ? reading.monitoring === null ? "Monitoring unavailable" : ollamaMonitoringCopy(reading.monitoring.monitoring_state, reading.monitoring.monitoring_reason) : `Monitoring ${account.is_effective_monitoring_enabled ? "on" : "off"}`}</small></td>
                 <td data-label="Quota left"><div className="overview-quota-list">
                   {windows.length === 0 ? <span>{quota === null ? "Unavailable" : "No reading yet"}</span> : windows.map(window => {
-                    const percentage = remainingPercentage(window.allowance?.remaining_percentage ?? window.remaining_ratio);
+                    const lastPercentage = remainingPercentage(window.allowance?.remaining_percentage ?? window.remaining_ratio);
+                    const current = window.freshness === "fresh" && !reading.refreshFailed;
+                    const percentage = currentRemainingPercentage(window.allowance?.remaining_percentage ?? window.remaining_ratio, window.freshness, reading.refreshFailed);
                     const low = isLowQuota(percentage?.value ?? null, window.is_constraining);
-                    const amount = ["available", "stale"].includes(window.remaining.availability) ? exactUsd(window.remaining.value) : null;
-                    const limit = ["available", "stale"].includes(window.limit.availability) ? exactUsd(window.limit.value) : null;
+                    const amount = current && window.remaining.availability === "available" ? exactUsd(window.remaining.value) : null;
+                    const limit = current && window.limit.availability === "available" ? exactUsd(window.limit.value) : null;
                     const calculated = window.allowance !== null && window.allowance !== undefined;
                     const precision = calculated && window.allowance?.remaining_percentage.precision === "rounded" ? " · rounded" : "";
                     const reset = quotaResetPresentation(window.reset_at ?? null, window.reset_precision ?? "unknown");
                     return <div className={`overview-quota${low ? " overview-quota-low" : ""}`} key={window.window_id} data-window-id={window.window_id} data-window-key={window.window_key} data-semantic-role={window.semantic_role ?? "unknown"}>
-                      <div className="overview-quota-label"><span>{window.safe_label ?? window.window_key}</span><span className="overview-quota-value">{low && <span className="overview-quota-warning">Low</span>}<strong title={calculated ? `${window.allowance?.calculation === "100_minus_used_percent" ? "Calculated: 100% minus reported usage" : "Calculated from reported remaining ratio"}${precision}.` : "Provider-reported remaining allowance."}>{amount === null ? percentage?.label ?? metricAvailability(window.remaining_ratio) : <>{amount}{limit !== null && ` / ${limit}`}{percentage !== null && ` · ${percentage.label}`}</>}</strong></span></div>
+                      <div className="overview-quota-label"><span>{window.safe_label ?? window.window_key}</span><span className="overview-quota-value">{low && <span className="overview-quota-warning">Low</span>}<strong title={calculated ? `${window.allowance?.calculation === "100_minus_used_percent" ? "Calculated: 100% minus reported usage" : "Calculated from reported remaining ratio"}${precision}.` : "Provider-reported remaining allowance."}>{!current ? "Unavailable" : amount === null ? percentage?.label ?? metricAvailability(window.remaining_ratio) : <>{amount}{limit !== null && ` / ${limit}`}{percentage !== null && ` · ${percentage.label}`}</>}</strong></span></div>
                       {percentage !== null && <div className="overview-quota-meter" role="meter" aria-label={`${window.safe_label ?? window.window_key} remaining allowance`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentage.value} aria-valuetext={`${percentage.label} left${low ? " · low" : ""}${calculated ? " · calculated" : ""}${precision}`}><span style={{ width: `${percentage.value}%` }} /></div>}
-                      <small className="quota-reset" data-reset-precision={reset.precision}>{reset.dateTime === null ? reset.label : <>{reset.label} <time dateTime={reset.dateTime}>{new Date(reset.dateTime).toLocaleString()}</time></>} · {reset.precision}</small>
+                      {!current && <small>Last known: {lastPercentage?.label ?? metricAvailability(window.remaining_ratio)} left · outdated, not current capacity</small>}
+                      {current && <small className="quota-reset" data-reset-precision={reset.precision}>{reset.dateTime === null ? reset.label : <>{reset.label} <time dateTime={reset.dateTime}>{new Date(reset.dateTime).toLocaleString()}</time></>} · {reset.precision}</small>}
                       {window.freshness !== "fresh" && <small>{window.freshness.replaceAll("_", " ")}</small>}
                     </div>;
                   })}
                 </div>{windows.some(window => window.allowance != null) && <small>Calculated{windows.some(window => window.allowance?.remaining_percentage.precision === "rounded") ? " · rounded" : ""}</small>}</td>
-                <td data-label="Updated">{updatedAt === undefined ? <span>No reading yet</span> : <time dateTime={updatedAt} title={new Date(updatedAt).toLocaleString()}>{new Date(updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>}</td>
+                <td data-label="Updated">{updatedAt === undefined ? <span>No reading yet</span> : <time dateTime={updatedAt} title={new Date(updatedAt).toLocaleString()}>{new Date(updatedAt).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time>}</td>
               </tr>;
             })}</tbody>
           </table>
